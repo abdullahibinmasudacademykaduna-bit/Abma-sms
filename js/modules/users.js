@@ -70,14 +70,22 @@ MODULES.userManagement = function(container, ctx){
         modal.querySelector('[data-cancel]').addEventListener('click', close);
         modal.querySelector('[data-save]').addEventListener('click', ()=>{
           const fields = [...baseFields(role), ...linkFields(role)];
-          const data = UI.readForm(modal, fields);
-          if(!data.name || !data.email || !data.role){ UI.toast('Name, email and role are required','error'); return; }
-          const dupe = DB.all('users').find(u=> u.email.toLowerCase()===data.email.toLowerCase() && u.id!==record?.id);
-          if(dupe){ UI.toast('A user with that email already exists','error'); return; }
-          if(record) DB.update('users', record.id, data);
-          else DB.add('users', data);
-          UI.toast(record ? 'User updated' : 'User created');
-          close(); renderTable();
+          try{
+            const data = UI.readForm(modal, fields);
+            if(!data.name || !data.email || !data.role){ UI.toast('Name, email and role are required','error'); return; }
+            // Some user docs (e.g. ones typed by hand in the Firebase Console) can have a
+            // missing or differently-named email field. Never let one bad doc break saving.
+            const wanted = String(data.email).trim().toLowerCase();
+            const dupe = DB.all('users').find(u=> u.id!==record?.id && String(u.email||'').trim().toLowerCase()===wanted);
+            if(dupe){ UI.toast('A user with that email already exists','error'); return; }
+            if(record) DB.update('users', record.id, data);
+            else DB.add('users', data);
+            UI.toast(record ? 'User updated' : 'User created');
+            close(); renderTable();
+          }catch(err){
+            console.error('Save user failed', err);
+            UI.toast('Could not save: ' + (err && err.message ? err.message : 'unknown error'), 'error');
+          }
         });
       }
     });
