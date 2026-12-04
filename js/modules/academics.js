@@ -122,7 +122,34 @@ MODULES.classes = function(container, ctx){
       {name:'name', label:'Subject name', required:true},
       {name:'code', label:'Subject code'},
       {name:'level', label:'Taught in', type:'select', options:[{value:'nursery',label:'Nursery'},{value:'primary',label:'Primary'},{value:'both',label:'Both'}]},
+      {name:'order', label:'Position on result sheet (optional, 1 = first)', type:'number'},
     ];
+  }
+
+  /* ---- Renaming a subject: update the saved text copies too ----
+     Timetable slots, saved results and assignments store the subject as plain text,
+     so they are updated together with the rename (only for classes of the same level). */
+  const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const lvl = x => x || 'nursery';
+  const levelsOverlap = (a,b)=> lvl(a)==='both' || lvl(b)==='both' || lvl(a)===lvl(b);
+  const levelCovers = (subjLevel, className)=> lvl(subjLevel)==='both' || lvl(subjLevel)===(classLevel(className)==='primary'?'primary':'nursery');
+  function subjectRenameImpact(oldName, level){
+    return {
+      tt: DB.all('timetable').filter(t=>t.subject===oldName && levelCovers(level, t.class)),
+      hw: DB.all('assignments').filter(a=>a.subject===oldName && (!a.class || levelCovers(level, a.class))),
+      rs: DB.all('results').filter(r=>levelCovers(level, r.class) && (r.subjects||[]).some(x=>x.name===oldName)),
+    };
+  }
+  function applySubjectRename(oldName, newName, impact){
+    let skipped = 0;
+    impact.tt.forEach(t=>DB.update('timetable', t.id, {subject:newName}));
+    impact.hw.forEach(a=>DB.update('assignments', a.id, {subject:newName}));
+    impact.rs.forEach(r=>{
+      const rows = r.subjects||[];
+      if(rows.some(x=>x.name===newName)){ skipped++; return; }   // already has both names: needs a human look
+      DB.update('results', r.id, {class: r.class, subjects: rows.map(x=>x.name===oldName ? {...x, name:newName} : x)});
+    });
+    return skipped;
   }
   function renderSubjects(){
     body.innerHTML = `<div class="table-wrap" id="subj-tbl"></div>`;
@@ -158,9 +185,34 @@ MODULES.classes = function(container, ctx){
         modal.querySelector('[data-cancel]').addEventListener('click', close);
         modal.querySelector('[data-save]').addEventListener('click', ()=>{
           const data = UI.readForm(modal, f);
+          data.name = String(data.name||'').trim();
           if(!data.name){ UI.toast('Subject name required','error'); return; }
-          if(record) DB.update('subjects', record.id, data); else DB.add('subjects', data);
-          UI.toast('Subject saved'); close(); renderSubjects();
+          const ord = (data.order===null || data.order==='' || data.order===undefined) ? NaN : Number(data.order);
+          data.order = Number.isFinite(ord) ? ord : null;
+          const clash = DB.all('subjects').find(s=> s.id!==record?.id && String(s.name||'').trim().toLowerCase()===data.name.toLowerCase() && levelsOverlap(s.level, data.level));
+          if(clash){ UI.toast('A subject with that name already exists for that level','error'); return; }
+          const oldName = record ? String(record.name||'').trim() : '';
+          const renamed = !!record && !!oldName && oldName !== data.name;
+          const commit = (impact)=>{
+            if(record) DB.update('subjects', record.id, data); else DB.add('subjects', data);
+            let msg = 'Subject saved';
+            if(impact){
+              const skipped = applySubjectRename(oldName, data.name, impact);
+              msg = `Renamed. Updated ${impact.tt.length} timetable slot(s), ${impact.rs.length-skipped} result(s), ${impact.hw.length} assignment(s)` +
+                    (skipped ? `. ${skipped} result(s) already had both names and were left alone — check them` : '');
+            }
+            UI.toast(msg); close(); renderSubjects();
+          };
+          if(renamed){
+            const impact = subjectRenameImpact(oldName, record.level);
+            if(impact.tt.length || impact.rs.length || impact.hw.length){
+              UI.confirmDialog(
+                `Rename <b>${esc(oldName)}</b> to <b>${esc(data.name)}</b>?<br><br>This also updates ${impact.tt.length} timetable slot(s), ${impact.rs.length} saved result(s) and ${impact.hw.length} assignment(s) that use the old name.`,
+                ()=>commit(impact));
+              return;
+            }
+          }
+          commit(null);
         });
       }
     });

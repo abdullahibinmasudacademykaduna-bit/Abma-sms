@@ -216,8 +216,33 @@ const PRIMARY_SUBJECTS = ['Mathematics','English Language','Basic Science & Tech
 // Kept for any leftover references — always resolve per-class subjects via subjectsForClass().
 const SUBJECT_NAMES = [...new Set([...NURSERY_SUBJECTS, ...PRIMARY_SUBJECTS])];
 
+/* Subjects for a class come from the Subjects list in Classes & Subjects, so renames,
+   additions and removals show everywhere (score entry, report cards, timetable...).
+   Order: an explicit "Position" number first, then the old built-in order, then A-Z.
+   If the Subjects list is empty, fall back to the built-in lists. */
 function subjectsForClass(className){
-  return classLevel(className)==='primary' ? PRIMARY_SUBJECTS : NURSERY_SUBJECTS;
+  const level = classLevel(className)==='primary' ? 'primary' : 'nursery';
+  const legacy = level==='primary' ? PRIMARY_SUBJECTS : NURSERY_SUBJECTS;
+  let rows = [];
+  try{
+    rows = DB.all('subjects').filter(s=>{
+      if(!s || !String(s.name||'').trim()) return false;
+      const lv = s.level || 'nursery';
+      return lv==='both' || lv===level;
+    });
+  }catch(e){ rows = []; }
+  if(!rows.length) return legacy;
+  const key = s=>{
+    const o = (s.order===null || s.order==='' || s.order===undefined) ? NaN : Number(s.order);
+    if(Number.isFinite(o)) return [0, o];
+    const i = legacy.indexOf(String(s.name).trim());
+    return i>=0 ? [1, i] : [2, 0];
+  };
+  rows.sort((a,b)=>{
+    const ka = key(a), kb = key(b);
+    return (ka[0]-kb[0]) || (ka[1]-kb[1]) || String(a.name).localeCompare(String(b.name));
+  });
+  return [...new Set(rows.map(s=>String(s.name).trim()))];
 }
 
 /* ---------------- Class scoping for Teachers ----------------

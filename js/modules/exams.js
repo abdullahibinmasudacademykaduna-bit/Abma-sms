@@ -283,8 +283,12 @@ MODULES.exams = function(container, ctx){
           const band = gradeFor(total);
           return {name: tr.dataset.subject, ca1, ca2, exam, total, grade: band.grade, remark: band.remark};
         });
-        const overallTotal = subjectRows.reduce((s,r)=>s+r.total,0);
-        const avg = Math.round(overallTotal/subjectRows.length);
+        // Keep any saved subject that is not in today's list (renamed or removed earlier):
+        // scores must never be dropped silently just because a name changed.
+        const keptRows = (existing?.subjects||[]).filter(x=>!subjectRows.some(r=>r.name===x.name));
+        const allRows = subjectRows.concat(keptRows);
+        const overallTotal = allRows.reduce((s,r)=>s+r.total,0);
+        const avg = Math.round(overallTotal/allRows.length);
         const behavioural = {};
         host.querySelectorAll('[data-trait]').forEach(sel=> behavioural[sel.dataset.trait] = Number(sel.value));
         const typedClassRemark = host.querySelector('#remark-class').value.trim();
@@ -293,7 +297,7 @@ MODULES.exams = function(container, ctx){
         // Step 1: save with a provisional (position-less) auto comment if left blank,
         // so this result counts toward the class ranking used in step 2.
         const payload = {
-          studentId, examId, class: student.class, subjects: subjectRows, overallTotal, behavioural,
+          studentId, examId, class: student.class, subjects: allRows, overallTotal, behavioural,
           remarkClass: typedClassRemark || autoComment(avg, null, null, false),
           remarkHead: canEditHeadRemark ? (typedHeadRemark || autoComment(avg, null, null, true)) : (existing?.remarkHead || autoComment(avg, null, null, true)),
           nextTermBegin: host.querySelector('#next-begin').value,
