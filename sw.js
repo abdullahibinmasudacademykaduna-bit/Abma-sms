@@ -4,17 +4,20 @@
    either way, once the shell is cached the whole app is usable
    without a network.
 
-   IMPORTANT: bump CACHE_NAME whenever app-shell files change. The
-   fetch handler below is cache-first for same-origin files, so once
-   something is cached it's served from cache FOREVER — pushing new
-   code to GitHub has zero effect on returning visitors until the
-   browser detects the service worker script itself changed (which
-   only happens when this file's bytes differ), which is what
-   triggers the cache purge in 'activate' below. A stale CACHE_NAME
-   here is why a real fix can be live on GitHub yet look like it never
-   deployed for anyone who's already visited the site before. */
+   HOW UPDATES REACH PHONES
+   - App files are fetched network-first: whenever the phone is online it
+     asks the server for the latest file, and only uses the saved copy when
+     the network fails (offline support).
+   - The request uses cache:'no-cache', so the browser must re-check with
+     the server instead of reusing its own 10-minute copy (GitHub Pages
+     tells browsers to keep files for 10 minutes). Without this, a fix can
+     be live on GitHub yet stay invisible on a phone for a while.
+   - Only good (HTTP 200) responses are saved, so a temporary error page
+     can never replace a working file in the saved copy.
+   - Bump CACHE_NAME whenever files are added/removed or you want every
+     phone to throw away its old saved copies. */
 
-const CACHE_NAME = 'greenwood-sms-v5';
+const CACHE_NAME = 'greenwood-sms-v6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -66,6 +69,13 @@ self.addEventListener('activate', event=>{
     ))
   );
   self.clients.claim();
+  // Let open pages know a new version is active. Nothing reloads by itself,
+  // so nobody loses unsaved typing; a page can show an "update ready" prompt.
+  event.waitUntil(
+    self.clients.matchAll({type:'window'}).then(list =>
+      list.forEach(c => c.postMessage({type:'SW_UPDATED', cache: CACHE_NAME}))
+    )
+  );
 });
 
 self.addEventListener('fetch', event=>{
@@ -74,19 +84,16 @@ self.addEventListener('fetch', event=>{
 
   const url = new URL(req.url);
   if(url.origin === self.location.origin){
-    // Network-first for the app's own files: always fetch the latest
-    // version when online, and only serve the cached copy if the
-    // network request fails (offline support). This is the opposite
-    // of the old cache-first approach, which — combined with a static
-    // CACHE_NAME — meant a real push to GitHub could sit there fixed
-    // and correct while every returning visitor kept silently loading
-    // the first-ever cached version, looking exactly like the fix
-    // "didn't work." Costs a little raw load speed; worth it for an
-    // app that's still being actively fixed.
+    // Network-first for the app's own files (see the note at the top).
+    // Page navigations keep the plain request: re-creating them with extra
+    // options can change how redirects are handled.
+    const fresh = req.mode === 'navigate' ? fetch(req) : fetch(req, {cache:'no-cache'});
     event.respondWith(
-      fetch(req).then(res=>{
-        const resClone = res.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(req, resClone));
+      fresh.then(res=>{
+        if(res && res.status === 200){
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(()=>{});
+        }
         return res;
       }).catch(()=> caches.match(req))
     );
