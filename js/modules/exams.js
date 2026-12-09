@@ -40,6 +40,37 @@ function attendanceStats(studentId){
   const present = recs.filter(r=>attendanceCountsPresent(r.status)).length;
   return { opened, present };
 }
+/* Report-card figures. A number typed in by hand always beats the system count:
+   days opened = typed on the pupil's result, else typed once for the whole exam
+   (Exams > Edit exam), else counted from attendance. Days present = typed on the
+   pupil's result, else counted from attendance. */
+function numOrNull(v){
+  if(v===null || v===undefined || v==='') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+function sectionOf(className){ return classLevel(className)==='primary' ? 'Primary' : 'Nursery'; }
+function reportAttendance(studentId, result, exam){
+  const sys = attendanceStats(studentId);
+  const mo = numOrNull(result?.daysOpenedManual), eo = numOrNull(exam?.daysOpened), mp = numOrNull(result?.daysPresentManual);
+  return {
+    opened: mo!==null ? mo : (eo!==null ? eo : sys.opened),
+    present: mp!==null ? mp : sys.present,
+    openedManual: mo!==null || eo!==null,
+    presentManual: mp!==null,
+    sys,
+  };
+}
+/* Next term date + fee: set once per section (Nursery / Primary) on the exam; it then
+   shows on every result in that section. If the exam has none, the value typed on the
+   individual result (older behaviour) is used. */
+function nextTermFor(exam, result, className){
+  const sec = sectionOf(className);
+  return {
+    begin: exam?.['nextTermBegin'+sec] || result?.nextTermBegin || '',
+    fee: numOrNull(exam?.['nextTermFee'+sec]) || numOrNull(result?.nextTermFee) || 0,
+  };
+}
 function classStats(examId, className){
   const students = DB.all('students').filter(s=>s.class===className);
   const results = DB.all('results').filter(r=>r.examId===examId && students.some(s=>s.id===r.studentId));
@@ -128,6 +159,11 @@ MODULES.exams = function(container, ctx){
       {name:'startDate', label:'Start date', type:'date'},
       {name:'endDate', label:'End date', type:'date'},
       {name:'status', label:'Status', type:'select', options:['Scheduled','Ongoing','Completed']},
+      {name:'daysOpened', label:'Days school opened (optional — shows on every report card)', type:'number'},
+      {name:'nextTermBeginNursery', label:'Next term begins — Nursery', type:'date'},
+      {name:'nextTermFeeNursery', label:'Next term fee — Nursery', type:'number'},
+      {name:'nextTermBeginPrimary', label:'Next term begins — Primary', type:'date'},
+      {name:'nextTermFeePrimary', label:'Next term fee — Primary', type:'number'},
     ];
   }
   function openExamForm(record){
@@ -141,6 +177,8 @@ MODULES.exams = function(container, ctx){
         modal.querySelector('[data-save]').addEventListener('click', ()=>{
           const data = UI.readForm(modal, f);
           if(!data.name){ UI.toast('Exam name required','error'); return; }
+          ['daysOpened','nextTermFeeNursery','nextTermFeePrimary'].forEach(k=>{ data[k] = numOrNull(data[k]); });
+          if(data.daysOpened!==null && (data.daysOpened<0 || !Number.isInteger(data.daysOpened))){ UI.toast('Days school opened must be a whole number','error'); return; }
           if(record) DB.update('exams', record.id, data); else DB.add('exams', data);
           UI.toast('Exam saved'); close(); renderExams();
         });
@@ -252,8 +290,10 @@ MODULES.exams = function(container, ctx){
         <div class="grid grid-2" style="margin-top:16px;">
           <div class="field"><label>Class Teacher's remark <span class="row-sub">(leave blank to auto-generate)</span></label><textarea id="remark-class" rows="3">${existing?.remarkClass||''}</textarea></div>
           <div class="field"><label>Head Teacher's remark ${canEditHeadRemark?'<span class="row-sub">(leave blank to auto-generate)</span>':'(read-only for your role)'}</label><textarea id="remark-head" rows="3" ${canEditHeadRemark?'':'disabled'}>${existing?.remarkHead||''}</textarea></div>
-          <div class="field"><label>Next term begins</label><input type="date" id="next-begin" value="${existing?.nextTermBegin||''}"/></div>
-          <div class="field"><label>Next term fee</label><input type="number" id="next-fee" value="${existing?.nextTermFee||''}"/></div>
+          <div class="field"><label>Days school opened <span class="row-sub">(blank = ${numOrNull(DB.get('exams',examId)?.daysOpened)!==null ? 'whole-school number: '+DB.get('exams',examId).daysOpened : 'system count: '+attendanceStats(studentId).opened})</span></label><input type="number" min="0" step="1" id="days-open" value="${existing?.daysOpenedManual ?? ''}"/></div>
+          <div class="field"><label>Days present <span class="row-sub">(blank = system count: ${attendanceStats(studentId).present})</span></label><input type="number" min="0" step="1" id="days-present" value="${existing?.daysPresentManual ?? ''}"/></div>
+          <div class="field"><label>Next term begins <span class="row-sub">(only used if not set for the section under Exams &gt; Edit exam)</span></label><input type="date" id="next-begin" value="${existing?.nextTermBegin||''}"/></div>
+          <div class="field"><label>Next term fee <span class="row-sub">(only used if not set for the section under Exams &gt; Edit exam)</span></label><input type="number" id="next-fee" value="${existing?.nextTermFee||''}"/></div>
         </div>
         <div style="margin-top:16px;text-align:right;display:flex;gap:10px;justify-content:flex-end;">
           ${existing? `<button class="btn btn-outline" id="view-card">${ICONS.eye(14)} View report card</button>` : ''}
@@ -293,6 +333,19 @@ MODULES.exams = function(container, ctx){
         host.querySelectorAll('[data-trait]').forEach(sel=> behavioural[sel.dataset.trait] = Number(sel.value));
         const typedClassRemark = host.querySelector('#remark-class').value.trim();
         const typedHeadRemark = host.querySelector('#remark-head').value.trim();
+        const dOpen = numOrNull(host.querySelector('#days-open').value);
+        const dPres = numOrNull(host.querySelector('#days-present').value);
+        if((dOpen!==null && (dOpen<0 || !Number.isInteger(dOpen))) || (dPres!==null && (dPres<0 || !Number.isInteger(dPres)))){
+          UI.toast('Days must be whole numbers, 0 or more','error'); return;
+        }
+        if(dOpen!==null || dPres!==null){
+          const sysNow = attendanceStats(studentId);
+          const effOpen = dOpen!==null ? dOpen : (numOrNull(DB.get('exams',examId)?.daysOpened) ?? sysNow.opened);
+          const effPres = dPres!==null ? dPres : sysNow.present;
+          if(effPres > effOpen){
+            UI.toast(`Days present (${effPres}) is more than days opened (${effOpen}). Type both numbers.`,'error'); return;
+          }
+        }
 
         // Step 1: save with a provisional (position-less) auto comment if left blank,
         // so this result counts toward the class ranking used in step 2.
@@ -300,6 +353,8 @@ MODULES.exams = function(container, ctx){
           studentId, examId, class: student.class, subjects: allRows, overallTotal, behavioural,
           remarkClass: typedClassRemark || autoComment(avg, null, null, false),
           remarkHead: canEditHeadRemark ? (typedHeadRemark || autoComment(avg, null, null, true)) : (existing?.remarkHead || autoComment(avg, null, null, true)),
+          daysOpenedManual: dOpen,
+          daysPresentManual: dPres,
           nextTermBegin: host.querySelector('#next-begin').value,
           nextTermFee: Number(host.querySelector('#next-fee').value)||0,
           session: DB.get('exams', examId)?.session || '',
@@ -672,7 +727,9 @@ function buildReportCardHTML(studentId, examId, isPrint){
   if(!student || !exam || !result) return '<div class="rc"><p>No result found for this student.</p></div>';
   const settings = DB.settings();
   const {classSize, position} = positionFor(examId, student.class, studentId);
-  const {opened, present} = attendanceStats(studentId);
+  const att = reportAttendance(studentId, result, exam);
+  const opened = att.opened, present = att.present;
+  const nextTerm = nextTermFor(exam, result, student.class);
   const avg = Math.round(result.overallTotal/result.subjects.length);
   const overallMax = result.subjects.length*100;
   const posText = position ? `${ordinal(position)} out of ${classSize} Pupils` : '—';
@@ -704,7 +761,7 @@ function buildReportCardHTML(studentId, examId, isPrint){
     <tr><td class="rc-info-label">FULL NAME</td><td class="rc-info-value name" colspan="5">${student.name}</td></tr>
     <tr><td class="rc-info-label">ADMISSION NO</td><td class="rc-info-value">${student.admissionNo}</td><td class="rc-info-label">CLASS</td><td class="rc-info-value">${student.class}</td><td class="rc-info-label">SEX</td><td class="rc-info-value">${student.gender}</td></tr>
     <tr><td class="rc-info-label">TERM</td><td class="rc-info-value" colspan="2">${exam.term}</td><td class="rc-info-label">SESSION</td><td class="rc-info-value" colspan="2">${result.session||exam.session||'—'}</td></tr>
-    <tr><td class="rc-info-label">NO. TIMES SCHOOL OPENED</td><td class="rc-info-value" colspan="2">${opened||'—'}</td><td class="rc-info-label">NO. TIMES PRESENT</td><td class="rc-info-value" colspan="2">${present||'—'}</td></tr>
+    <tr><td class="rc-info-label">NO. TIMES SCHOOL OPENED</td><td class="rc-info-value" colspan="2">${(att.openedManual||opened)?opened:'—'}</td><td class="rc-info-label">NO. TIMES PRESENT</td><td class="rc-info-value" colspan="2">${(att.presentManual||present)?present:'—'}</td></tr>
   </table>
   <div class="rc-main-row">
     <div class="rc-subjects-col">
@@ -740,7 +797,7 @@ function buildReportCardHTML(studentId, examId, isPrint){
       </div>
     </div>
   </div>
-  <div class="rc-term-row"><span>NEXT TERM BEGINS: <span class="val">${result.nextTermBegin?UI.fmtDate(result.nextTermBegin):'To be announced'}</span></span><span>NEXT TERM FEE: <span class="val">${result.nextTermFee?UI.fmtMoney(result.nextTermFee):'—'}</span></span></div>
+  <div class="rc-term-row"><span>NEXT TERM BEGINS: <span class="val">${nextTerm.begin?UI.fmtDate(nextTerm.begin):'To be announced'}</span></span><span>NEXT TERM FEE: <span class="val">${nextTerm.fee?UI.fmtMoney(nextTerm.fee):'—'}</span></span></div>
   <div class="rc-remarks-box">
     <div class="rc-remark-row"><span class="rc-remark-label">Class Teacher's Remark:</span><span class="rc-remark-text">${result.remarkClass}</span></div>
     <div class="rc-remark-row"><span class="rc-remark-label">Head Teacher's Remark:</span><span class="rc-remark-text">${result.remarkHead}</span></div>
