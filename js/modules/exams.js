@@ -112,7 +112,10 @@ function autoComment(avg, position, classSize, isHead){
    screen refresh does not wipe typed-but-unsaved scores or kick the user
    back to the Exams tab. */
 let SUBJENTRY = null;
-let SUBJENTRY_OPEN = false;
+/* Where the user was on this screen (tab, exam, class, pupil). A saved result makes the
+   app refresh the screen, and the screen used to start again from the Exams tab. Keeping
+   this outside the module lets it open exactly where the user left off. */
+let EXAMS_NAV = {tab:'exams', examId:'', cls:'', studentId:''};
 
 MODULES.exams = function(container, ctx){
   const canSchedule = ['Super Admin','Principal','Head Teacher'].includes(ctx.user.role);
@@ -138,10 +141,10 @@ MODULES.exams = function(container, ctx){
     t.addEventListener('click', ()=>{
       const go = ()=>{
         container.querySelectorAll('.tab').forEach(x=>x.classList.remove('active')); t.classList.add('active');
-        SUBJENTRY_OPEN = (t.dataset.tab === 'subjects');
+        EXAMS_NAV.tab = t.dataset.tab;
         renderers[t.dataset.tab]();
       };
-      if(SUBJENTRY_OPEN && SUBJENTRY && SUBJENTRY.dirty && t.dataset.tab !== 'subjects'){
+      if(EXAMS_NAV.tab === 'subjects' && SUBJENTRY && SUBJENTRY.dirty && t.dataset.tab !== 'subjects'){
         UI.confirmDialog('You have unsaved scores in Subject Entry.<br>Discard them and leave this tab?', ()=>{
           SUBJENTRY.dirty = false; SUBJENTRY.values = {}; go();
         });
@@ -245,9 +248,17 @@ MODULES.exams = function(container, ctx){
     const classSel = body.querySelector('#res-class');
     const studentSel = body.querySelector('#res-student');
 
-    function refreshStudentOptions(){
-      const students = DB.all('students').filter(s=>s.class===classSel.value);
-      studentSel.innerHTML = students.map(s=>`<option value="${s.id}">${s.name}</option>`).join('') || `<option value="">No students</option>`;
+    // A tick (✓) in front of a name means that pupil already has a result for this exam.
+    function refreshStudentOptions(preferId){
+      const keep = preferId || studentSel.value;
+      const students = DB.all('students').filter(s=>s.class===classSel.value)
+        .sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+      const done = new Set(DB.all('results').filter(r=>r.examId===examSel.value).map(r=>r.studentId));
+      studentSel.innerHTML = students.map(s=>`<option value="${s.id}">${done.has(s.id)?'✓ ':''}${s.name}</option>`).join('') || `<option value="">No students</option>`;
+      if(keep && students.some(s=>s.id===keep)) studentSel.value = keep;
+    }
+    function rememberNav(){
+      EXAMS_NAV.examId = examSel.value; EXAMS_NAV.cls = classSel.value; EXAMS_NAV.studentId = studentSel.value;
     }
     function renderScoreForm(){
       const examId = examSel.value, studentId = studentSel.value;
@@ -297,6 +308,7 @@ MODULES.exams = function(container, ctx){
         </div>
         <div style="margin-top:16px;text-align:right;display:flex;gap:10px;justify-content:flex-end;">
           ${existing? `<button class="btn btn-outline" id="view-card">${ICONS.eye(14)} View report card</button>` : ''}
+          <button class="btn btn-outline" id="save-next">${ICONS.check(15)} Save &amp; next pupil</button>
           <button class="btn btn-primary" id="save-result">${ICONS.check(15)} Save result</button>
         </div>
       `;
@@ -314,7 +326,7 @@ MODULES.exams = function(container, ctx){
         inp.addEventListener('input', ()=> recalcRow(inp.closest('tr')));
       });
 
-      host.querySelector('#save-result')?.addEventListener('click', ()=>{
+      const doSave = (advance)=>{
         const subjectRows = Array.from(host.querySelectorAll('tr[data-subject]')).map(tr=>{
           const ca1 = Number(tr.querySelector('[data-field="ca1"]').value)||0;
           const ca2 = Number(tr.querySelector('[data-field="ca2"]').value)||0;
@@ -373,9 +385,21 @@ MODULES.exams = function(container, ctx){
         }
 
         UI.toast('Result saved');
+        if(advance){
+          // move on to the next pupil in the list (same exam, same class)
+          const opts = Array.from(studentSel.options);
+          const i = opts.findIndex(o=>o.value===studentId);
+          if(i>=0 && i<opts.length-1) studentSel.value = opts[i+1].value;
+          else UI.toast('That was the last pupil in this class');
+        }
+        rememberNav();
+        refreshStudentOptions();
+        rememberNav();
         renderScoreForm();
         renderSavedList();
-      });
+      };
+      host.querySelector('#save-result')?.addEventListener('click', ()=>doSave(false));
+      host.querySelector('#save-next')?.addEventListener('click', ()=>doSave(true));
 
       host.querySelector('#view-card')?.addEventListener('click', ()=> openReportCard(studentId, examId));
     }
@@ -396,9 +420,9 @@ MODULES.exams = function(container, ctx){
       listHost.querySelectorAll('[data-card]').forEach(b=>b.addEventListener('click', ()=> launchPrint([{studentId:b.dataset.card, examId:examSel.value}])));
     }
 
-    examSel.addEventListener('change', ()=>{ renderScoreForm(); renderSavedList(); });
-    classSel.addEventListener('change', ()=>{ refreshStudentOptions(); renderScoreForm(); renderSavedList(); });
-    studentSel.addEventListener('change', renderScoreForm);
+    examSel.addEventListener('change', ()=>{ refreshStudentOptions(); rememberNav(); renderScoreForm(); renderSavedList(); });
+    classSel.addEventListener('change', ()=>{ refreshStudentOptions(); rememberNav(); renderScoreForm(); renderSavedList(); });
+    studentSel.addEventListener('change', ()=>{ rememberNav(); renderScoreForm(); });
     body.querySelector('#print-class-btn').addEventListener('click', ()=>{
       const students = DB.all('students').filter(s=>s.class===classSel.value);
       const items = DB.all('results')
@@ -408,7 +432,10 @@ MODULES.exams = function(container, ctx){
       launchPrint(items);
     });
 
-    refreshStudentOptions();
+    if(EXAMS_NAV.examId && exams.some(e=>e.id===EXAMS_NAV.examId)) examSel.value = EXAMS_NAV.examId;
+    if(EXAMS_NAV.cls && classOptions.includes(EXAMS_NAV.cls)) classSel.value = EXAMS_NAV.cls;
+    refreshStudentOptions(EXAMS_NAV.studentId);
+    rememberNav();
     renderScoreForm();
     renderSavedList();
   }
@@ -710,8 +737,8 @@ MODULES.exams = function(container, ctx){
     renderList();
   }
 
-  const seTab = container.querySelector('.tab[data-tab="subjects"]');
-  if(SUBJENTRY_OPEN && seTab) seTab.click(); else renderExams();
+  const lastTab = EXAMS_NAV.tab !== 'exams' ? container.querySelector('.tab[data-tab="'+EXAMS_NAV.tab+'"]') : null;
+  if(lastTab) lastTab.click(); else renderExams();
 };
 
 /* =========================================================
